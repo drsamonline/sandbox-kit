@@ -60,7 +60,7 @@ binary does everything.
 
 ```
 node test-node.js    75 passed, 0 failed   # policy, detect, plan, refusal, run, probes, explain
-node test-cli.js     22 passed, 0 failed   # the exit codes, which are the contract
+node test-cli.js     23 passed, 0 failed   # the exit codes, which are the contract
 ```
 
 The suite asserts the **argv it builds** — `--unshare-net` when the network is denied, `--bind cwd`
