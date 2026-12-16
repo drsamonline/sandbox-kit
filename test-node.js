@@ -117,30 +117,31 @@ ok("and the reason says why", /never takes a shell string/.test(S.plan("echo hi"
  * measured against a named detection; the host's own backends get their own
  * check at the end of this section. */
 const runnable = Object.assign({}, pol, { allowUncontained: true });
-const noBackends = Object.assign({}, runnable, { detect: bare });
-const echo = S.run(["echo", "hello"], noBackends);
+const noBackends = Object.assign({}, runnable, { allowUncontained: true });
+const onNone = { detect: bare };   // the third argument of run()/probes(): plan's opts
+const echo = S.run(["echo", "hello"], noBackends, onNone);
 ok("a run on this machine works", echo.ok, echo.stderr);
 eq("stdout is captured", echo.stdout.trim(), "hello");
 eq("the exit code is reported", echo.exitCode, 0);
 eq("the backend is named, even when it is none", echo.sandbox, "none");
 ok("the run is attributed", echo.startedAt && typeof echo.durationMs === "number");
-ok("a refusal is not a run", S.run(["echo", "x"], Object.assign({}, pol, { detect: bare })).refused === true);
-const noDir = S.run(["echo", "x"], Object.assign({}, noBackends, { cwd: path.join(tmp, "nowhere") }));
+ok("a refusal is not a run", S.run(["echo", "x"], pol, onNone).refused === true);
+const noDir = S.run(["echo", "x"], Object.assign({}, noBackends, { cwd: path.join(tmp, "nowhere") }), onNone);
 ok("a missing working directory is named, not reported as a missing binary",
   noDir.refused === true && /does not exist/.test(noDir.reason), noDir.reason);
 
-const exit3 = S.run(["/bin/sh", "-c", "exit 3"], noBackends);
+const exit3 = S.run(["/bin/sh", "-c", "exit 3"], noBackends, onNone);
 ok("a non-zero exit is a failure but not a refusal", exit3.ok === false && exit3.refused === false);
 eq("with its code", exit3.exitCode, 3);
 
-const slow = S.run(["/bin/sh", "-c", "sleep 30"], Object.assign({}, noBackends, { timeout: 1 }));
+const slow = S.run(["/bin/sh", "-c", "sleep 30"], Object.assign({}, noBackends, { timeout: 1 }), onNone);
 ok("the timeout bites", slow.ok === false && slow.timedOut === true, JSON.stringify({ timedOut: slow.timedOut, dur: slow.durationMs }));
 ok("…and returns promptly", slow.durationMs < 5000, slow.durationMs + "ms");
 
-const semicolon = S.run(["echo", "a; echo b"], noBackends);
+const semicolon = S.run(["echo", "a; echo b"], noBackends, onNone);
 eq("an argument containing a shell metacharacter is literal", semicolon.stdout.trim(), "a; echo b");
 
-const browserish = S.run(["echo", "x"], noBackends, { spawn: () => ({ status: 0, stdout: "stub", stderr: "" }) });
+const browserish = S.run(["echo", "x"], noBackends, { detect: bare, spawn: () => ({ status: 0, stdout: "stub", stderr: "" }) });
 eq("a caller can supply its own spawn", browserish.stdout, "stub");
 
 /* The invariant that would have caught the 2026-12-16 failure.
@@ -173,7 +174,7 @@ ok("on this host a run works or says it refused — never a silent exit 1",
 
 /* ---------------------------------------------------------------- probes */
 
-const probeRun = S.probes(noBackends);
+const probeRun = S.probes(noBackends, onNone);
 eq("nine probes are reported", probeRun.rows.length, 9);
 const sum = probeRun.summary;
 eq("the summary adds up to nine", sum.pass + sum.fail + sum.inconclusive + sum.skipped, 9);
