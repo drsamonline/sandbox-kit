@@ -59,7 +59,7 @@ binary does everything.
 ## Verified
 
 ```
-node test-node.js    71 passed, 0 failed   # policy, detect, plan, refusal, run, probes, explain
+node test-node.js    75 passed, 0 failed   # policy, detect, plan, refusal, run, probes, explain
 node test-cli.js     22 passed, 0 failed   # the exit codes, which are the contract
 ```
 

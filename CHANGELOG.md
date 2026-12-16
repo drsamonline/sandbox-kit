@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.0.1 — 2026-12-16
+
+**A wrapper that will not start is a refusal, not the command's exit code.**
+
+`Test` has been red since 2026-12-16T04:51Z with 9 of 71 checks failing from one
+cause, and the same failure took app-builder's `test (sandbox-kit)` job down with it:
+
+```
+FAIL  a run on this machine works  — Failed to start transient scope unit: Access denied as the
+      requested operation requires interactive authentication.
+FAIL  stdout is captured  — got "" want "hello"
+FAIL  the exit code is reported  — got 1 want 0
+FAIL  the backend is named, even when it is none  — got "bubblewrap + systemd-run" want "none"
+```
+
+Two separate defects, both about *what a test may assume*:
+
+- **`run()` folded a wrapper's refusal into the command's own result.** `systemd-run --scope`
+  cannot start on a non-interactive runner (GitHub's `ubuntu-latest` is one), and the kit
+  answered `ok: false, exitCode: 1, stdout: ""` — indistinguishable from `echo` having run
+  and failed. `refused` already means "nothing ran"; a stderr matching the scope refusal now
+  sets it, with a reason that names the wrapper. A command that really failed is still a
+  failure, which the suite checks in the same place.
+- **The run and probe checks measured the host's inventory, not the kit.** They asserted
+  `sandbox === "none"` — true on the machine they were written on, false on any runner with
+  `bwrap` and `systemd-run` on `PATH`. They now pass a named `detect`, so what they measure is
+  the kit's behaviour; the host's own backends get a check that only asserts the invariant that
+  matters ("works, or says it refused").
+
+73 → 75 checks, all green. The two new checks are red without the fix and green with it, and
+the refusal is reproduced with a spawn that answers exactly what systemd answered, so the test
+does not depend on which binaries a host has.
+
 ## 1.0.0 — 2026-12-16
 
 **The seven guarantees from Samhati's `EXEC-TIER.md`, as a zero-dependency Node kit.**

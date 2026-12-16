@@ -350,6 +350,28 @@
       stdio: ["ignore", "pipe", "pipe"]
     });
     var timedOut = res.error && (res.error.code === "ETIMEDOUT" || /timed? ?out/i.test(res.error.message || ""));
+
+    /* A wrapper that will not start is not a failed command.
+     *
+     * systemd-run answers "Failed to start transient scope unit: Access denied as
+     * the requested operation requires interactive authentication" on a
+     * non-interactive runner (GitHub's ubuntu-latest is one). The old code folded
+     * that into `ok: false, exitCode: 1, stdout: ""` — indistinguishable from the
+     * command having run and failed, so nine checks in this kit's own suite read
+     * as a broken engine when the truth was that no sandbox had started at all.
+     * `refused` is the flag that already means "nothing ran": use it. */
+    var WRAPPER_REFUSAL = /Failed to start transient scope|requires interactive authentication|Interactive authentication required|Failed to connect to bus/i;
+    if (res.status !== 0 && plan.sandbox.indexOf("systemd-run") !== -1 &&
+        WRAPPER_REFUSAL.test(res.stderr || "")) {
+      return Object.assign(base, {
+        ok: false, refused: true, exitCode: null, signal: null, timedOut: false,
+        stdout: res.stdout || "", stderr: res.stderr || "",
+        reason: "the " + plan.sandbox + " wrapper refused to start, so nothing ran: " +
+          String(res.stderr || "").split("\n")[0].slice(0, 200),
+        durationMs: Date.now() - t0
+      });
+    }
+
     return Object.assign(base, {
       ok: !res.error && res.status === 0,
       refused: false,
