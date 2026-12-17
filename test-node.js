@@ -43,14 +43,35 @@ ok("an unknown guarantee in allow is refused", /unknown guarantee/.test(bad({ cw
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sandbox-test-"));
 const fakeBin = path.join(tmp, "bin");
 fs.mkdirSync(fakeBin);
-fs.writeFileSync(path.join(fakeBin, "bwrap"), "#!/bin/sh\n");
-fs.writeFileSync(path.join(fakeBin, "systemd-run"), "#!/bin/sh\n");
+/* Executable, because a backend is something this kit RUNS: detect() probes each
+ * one once (a binary on PATH is not a backend), so a 0644 file would answer EACCES
+ * and be reported as absent for the wrong reason. */
+fs.writeFileSync(path.join(fakeBin, "bwrap"), "#!/bin/sh\n", { mode: 0o755 });
+fs.writeFileSync(path.join(fakeBin, "systemd-run"), "#!/bin/sh\n", { mode: 0o755 });
 
 const withBackends = S.detect({ env: { PATH: fakeBin } });
 const names = withBackends.backends.map(b => b.name + ":" + (b.available ? "yes" : "no"));
 ok("bubblewrap is found on PATH", names.indexOf("bubblewrap:yes") !== -1, names.join(" "));
 ok("systemd-run is found on PATH", names.indexOf("systemd-run:yes") !== -1);
 ok("none is always available", names.indexOf("none:yes") !== -1);
+/* A backend that is installed but cannot run is not a backend: this is exactly the
+ * GitHub-runner shape, where `systemd-run` is on PATH and refuses every transient
+ * scope. The fake here answers the way that runner does. */
+const brokenBin = path.join(tmp, "broken");
+fs.mkdirSync(brokenBin);
+fs.writeFileSync(path.join(brokenBin, "bwrap"),
+  "#!/bin/sh\necho 'bwrap: No permissions to create new namespace' >&2\nexit 1\n", { mode: 0o755 });
+const broken = S.detect({ env: { PATH: brokenBin } });
+const brokenBwrap = broken.backends.filter(b => b.name === "bubblewrap")[0];
+ok("a backend that cannot run is not reported as one", brokenBwrap.available === false,
+  JSON.stringify(brokenBwrap));
+ok("…and the row says why, in the backend's own words", /No permissions/.test(brokenBwrap.why || ""),
+  brokenBwrap.why);
+ok("…and records that it was probed rather than assumed", brokenBwrap.probed === true);
+ok("probe: false gives the PATH-only answer, for a caller that wants the table",
+  S.detect({ env: { PATH: brokenBin }, probe: false }).backends
+    .filter(b => b.name === "bubblewrap")[0].available === true);
+
 const bare = S.detect({ env: { PATH: path.join(tmp, "empty") } });
 ok("an empty PATH finds no sandbox", bare.backends.filter(b => b.available && b.name !== "none").length === 0);
 

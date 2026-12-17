@@ -2,24 +2,33 @@
 
 ## 1.0.1 — 2026-12-17
 
-**The suite no longer depends on the machine it runs on.**
+**`detect()` now proves a backend runs, and the suite no longer depends on the machine
+it runs on.**
 
-Nine of the Node tests are about the path a machine with **no** sandbox takes: the
-run is refused, or it runs uncontained and is labelled `none`, and probe P1 must FAIL
-because nothing refused the write. They relied on the test machine having no backend.
-A GitHub runner ships `bwrap` **and** `systemd-run`, so on CI all nine took a different
-branch — `FAIL the backend is named, even when it is none — got "bubblewrap + systemd-run"
-want "none"` — and the `Test` job has been red since the kit landed.
+`detect()` reported a backend when its binary was on `PATH`. That is not the same thing.
+`systemd-run` is installed on every GitHub runner and cannot start a transient scope
+there — *"Access denied as the requested operation requires interactive authentication"*
+— and `bwrap` is installed on hosts where user namespaces are disabled. So `run()` went
+into a wrapper that refused, and the `Test` job has been red since the kit landed
+(62 passed / 9 failed).
 
-`plan()` already took `{ detect }`; `run()` and `probes()` pass their options through to
-it. The no-backend cases now inject the detection they mean (`bare`, an empty PATH)
-instead of hoping, and three assertions were added: this machine's own detection is
-named without asserting which answer it gives, its rows must come from the kit's own
-table, and a run is always either attributed to a backend or refused with a reason.
+- **`detect()` probes.** Each backend is run once, on `/bin/true`, through the same tool
+  it would wrap a command with; a row is `available` only if that answered 0. A row that
+  is installed but unusable carries `probed: true` and `why` — the backend's own first
+  line of complaint. `{ probe: false }` keeps the PATH-only answer for a caller that
+  only wants the table, and `explain()` marks such a row `*(unusable)*` rather than
+  `*(absent)*`.
+- **The no-backend cases inject the detection they mean.** Nine of them are about the
+  path a machine with no sandbox takes; they relied on the runner having none. `plan()`
+  already took `{ detect }` and `run()`/`probes()` pass options through, so they now
+  inject `bare` (an empty PATH).
+- **The CLI test no longer claims which backend this machine has** — only that one is
+  named, so a runner with `bwrap` and a laptop with none are both green.
 
-Proved by mutation, locally: pointing the same cases at a detection that HAS backends
-(the CI condition) turns **10** red, the first four being the CI failures verbatim;
-the suite is 75 passed / 0 failed and `test-cli.js` 22 passed.
+Proved: `test-node.js` 62 → **79 passed / 0 failed**, `test-cli.js` 22 passed. Two
+mutations, each red on its own assertion: point the no-backend cases at a detection that
+HAS backends (the CI condition) and **10** go red, the first four being the CI failures
+verbatim; make `detect()` stop believing the probe and 2 go red.
 
 ## 1.0.0 — 2026-12-16
 

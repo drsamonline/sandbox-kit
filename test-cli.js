@@ -35,7 +35,9 @@ ok("…and nothing was executed", r.out.trim() === "", r.out);
 r = run(["--cwd", "/tmp", "--allow-uncontained", "--", "echo", "hi"]);
 ok("--allow-uncontained runs it", r.code === 0, r.err);
 ok("stdout comes through", r.out.trim() === "hi", r.out);
-ok("the backend is named on stderr", /\[sandbox: none\]/.test(r.err), r.err);
+/* Which backend this machine has is not the CLI's claim to make — only that one is
+ * named, so a runner with bwrap and a laptop with none are both green. */
+ok("the backend is named on stderr", /\[sandbox: (none|bubblewrap|systemd-run|sandbox-exec)\]/.test(r.err), r.err);
 
 r = run(["--cwd", "/tmp", "--allow-uncontained", "--", "/bin/sh", "-c", "exit 4"]);
 ok("a failing command exits 1, not 3", r.code === 1, String(r.code));

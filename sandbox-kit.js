@@ -75,6 +75,9 @@
       platforms: ["linux"],
       /* unprivileged user namespaces: the same tool Flatpak uses */
       provides: ["write", "read", "network", "identity"],
+      /* One trivial run through the same tool, so a binary that cannot work is not
+       * reported as a backend. */
+      probe: function (path) { return [path, "--ro-bind", "/", "/", "--dev", "/dev", "--", "/bin/true"]; },
       build: function (argv, p, path) {
         var out = [path, "--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--clearenv"];
         if (p.network === false) out.push("--unshare-net");
@@ -104,6 +107,7 @@
       /* A scope, not a sandbox: it is what supplies C4 and C5 to a bwrap run. */
       provides: ["process", "resources"],
       wrap: true,
+      probe: function (path) { return [path, "--quiet", "--scope", "--collect", "--", "/bin/true"]; },
       build: function (argv, p, path) {
         var out = [path, "--quiet", "--scope", "--collect", "--property=TasksMax=" + p.maxProcesses];
         if (p.maxMemoryMb) out.push("--property=MemoryMax=" + p.maxMemoryMb + "M");
@@ -117,6 +121,7 @@
       platforms: ["darwin"],
       /* Seatbelt: a profile language for file and network rules. */
       provides: ["write", "read", "network"],
+      probe: function (path) { return [path, "-p", "(version 1)(allow default)", "--", "/bin/true"]; },
       build: function (argv, p, path) {
         var rules = ["(version 1)", "(allow default)"];
         rules.push("(deny file-write*)");
@@ -137,22 +142,54 @@
   ];
 
   /**
-   * Which backends this machine actually has.
+   * Which backends this machine actually has — a binary on PATH is not one.
+   *
+   * `systemd-run` is installed on every GitHub runner and cannot start a transient
+   * scope there ("Access denied as the requested operation requires interactive
+   * authentication"), and `bwrap` is installed on hosts where user namespaces are
+   * disabled. Reporting those as backends made every guarantee a lie and sent `run()`
+   * into a wrapper that refused — so detect() runs each one once, on /bin/true, and
+   * reports what answered. `{ probe: false }` returns the old PATH-only answer, for a
+   * caller that only wants the table.
+   *
    * @returns {{platform:string, backends:Array}}
    */
   K.detect = function (opts) {
     opts = opts || {};
     var env = opts.env || null;
+    var doProbe = opts.probe !== false;
     var here = platform();
     var rows = BACKENDS.filter(function (b) { return b.platforms.indexOf(here) !== -1; }).map(function (b) {
       var path = b.bin ? which(b.bin, env) : null;
-      return {
+      var row = {
         name: b.name,
         available: b.bin ? !!path : true,
         path: path,
         provides: b.provides.slice(),
-        wrap: !!b.wrap
+        wrap: !!b.wrap,
+        probed: false,
+        why: null
       };
+      if (!row.available || !doProbe || typeof b.probe !== "function") return row;
+      var cp;
+      try { cp = require("child_process"); } catch (e) { return row; }
+      var cmd = b.probe(path);
+      var res;
+      try {
+        res = (opts.spawn || cp.spawnSync)(cmd[0], cmd.slice(1), {
+          encoding: "utf8", timeout: 10000, killSignal: "SIGKILL",
+          stdio: ["ignore", "pipe", "pipe"], shell: false
+        });
+      } catch (e) {
+        res = { error: e };
+      }
+      row.probed = true;
+      row.available = !res.error && res.status === 0;
+      if (!row.available) {
+        row.why = String((res.error && res.error.message) || res.stderr || res.stdout || "exit " + res.status)
+          .trim().split("\n")[0].slice(0, 200);
+      }
+      return row;
     });
     return { platform: here, backends: rows };
   };
@@ -475,7 +512,8 @@
     var head = "| Backend | " + ALL.map(function (g) { return GUARANTEES["C" + (ALL.indexOf(g) + 1)].name; }).join(" | ") + " |";
     var sep = "|---|" + ALL.map(function () { return "---"; }).join("|") + "|";
     var rows = det.backends.map(function (b) {
-      return "| " + b.name + (b.available ? "" : " *(absent)*") + " | " +
+      var mark = b.available ? "" : (b.path ? " *(unusable)*" : " *(absent)*");
+      return "| " + b.name + mark + " | " +
         ALL.map(function (g) { return b.provides.indexOf(g) !== -1 ? "yes" : "—"; }).join(" | ") + " |";
     });
     rows.push("| **sandbox-kit** | " + ALL.map(function (g) { return g === "attribution" ? "yes" : "—"; }).join(" | ") + " |");
