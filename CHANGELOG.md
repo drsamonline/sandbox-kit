@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.0.1 — 2026-12-17
+
+**The suite no longer depends on the machine it runs on.**
+
+Nine of the Node tests are about the path a machine with **no** sandbox takes: the
+run is refused, or it runs uncontained and is labelled `none`, and probe P1 must FAIL
+because nothing refused the write. They relied on the test machine having no backend.
+A GitHub runner ships `bwrap` **and** `systemd-run`, so on CI all nine took a different
+branch — `FAIL the backend is named, even when it is none — got "bubblewrap + systemd-run"
+want "none"` — and the `Test` job has been red since the kit landed.
+
+`plan()` already took `{ detect }`; `run()` and `probes()` pass their options through to
+it. The no-backend cases now inject the detection they mean (`bare`, an empty PATH)
+instead of hoping, and three assertions were added: this machine's own detection is
+named without asserting which answer it gives, its rows must come from the kit's own
+table, and a run is always either attributed to a backend or refused with a reason.
+
+Proved by mutation, locally: pointing the same cases at a detection that HAS backends
+(the CI condition) turns **10** red, the first four being the CI failures verbatim;
+the suite is 75 passed / 0 failed and `test-cli.js` 22 passed.
+
 ## 1.0.0 — 2026-12-16
 
 **The seven guarantees from Samhati's `EXEC-TIER.md`, as a zero-dependency Node kit.**
