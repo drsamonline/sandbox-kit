@@ -2,7 +2,7 @@
 
 <!-- visual:start -->
 <p align="center">
-  <img src="assets/readme/card.svg" alt="sandbox-kit: a stated blast radius or a refusal, never a quiet degradation — the seven guarantees from Samhati's exec tier." width="100%">
+  <img src="assets/readme/card.svg" alt="sandbox-kit: Offline-first, open source - no account, no telemetry." width="100%">
 </p>
 <!-- visual:end -->
 
