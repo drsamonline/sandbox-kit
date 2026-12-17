@@ -202,6 +202,8 @@ const table = S.explain({ detect: withBackends });
 ok("the explain table has a row per backend", table.split("\n").filter(l => l.startsWith("| ")).length >= 4);
 ok("it names the guarantees", /write scope/.test(table) && /attribution/.test(table));
 ok("it marks an absent backend", /absent/.test(S.explain({ detect: bare })));
+ok("…and a backend that is installed but cannot run is unusable, not absent",
+  /\(unusable\)/.test(S.explain({ detect: broken })), S.explain({ detect: broken }));
 
 /* -------------------------------------------------------------- teardown */
 

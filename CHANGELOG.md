@@ -16,8 +16,8 @@ into a wrapper that refused, and the `Test` job has been red since the kit lande
   it would wrap a command with; a row is `available` only if that answered 0. A row that
   is installed but unusable carries `probed: true` and `why` — the backend's own first
   line of complaint. `{ probe: false }` keeps the PATH-only answer for a caller that
-  only wants the table, and `explain()` marks such a row `*(unusable)*` rather than
-  `*(absent)*`.
+  only wants the table, and `explain()` keeps the two facts apart: `*(absent)*` for a
+  backend that is not installed, `*(unusable)*` for one that is.
 - **The no-backend cases inject the detection they mean.** Nine of them are about the
   path a machine with no sandbox takes; they relied on the runner having none. `plan()`
   already took `{ detect }` and `run()`/`probes()` pass options through, so they now
@@ -25,7 +25,7 @@ into a wrapper that refused, and the `Test` job has been red since the kit lande
 - **The CLI test no longer claims which backend this machine has** — only that one is
   named, so a runner with `bwrap` and a laptop with none are both green.
 
-Proved: `test-node.js` 62 → **79 passed / 0 failed**, `test-cli.js` 22 passed. Two
+Proved: `test-node.js` 62 → **80 passed / 0 failed**, `test-cli.js` 22 passed. Two
 mutations, each red on its own assertion: point the no-backend cases at a detection that
 HAS backends (the CI condition) and **10** go red, the first four being the CI failures
 verbatim; make `detect()` stop believing the probe and 2 go red.
