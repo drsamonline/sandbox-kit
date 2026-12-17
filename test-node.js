@@ -43,16 +43,52 @@ ok("an unknown guarantee in allow is refused", /unknown guarantee/.test(bad({ cw
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sandbox-test-"));
 const fakeBin = path.join(tmp, "bin");
 fs.mkdirSync(fakeBin);
-fs.writeFileSync(path.join(fakeBin, "bwrap"), "#!/bin/sh\n");
-fs.writeFileSync(path.join(fakeBin, "systemd-run"), "#!/bin/sh\n");
+/* Executable, because a backend is something this kit RUNS: detect() probes each
+ * one once (a binary on PATH is not a backend), so a 0644 file would answer EACCES
+ * and be reported as absent for the wrong reason. */
+fs.writeFileSync(path.join(fakeBin, "bwrap"), "#!/bin/sh\n", { mode: 0o755 });
+fs.writeFileSync(path.join(fakeBin, "systemd-run"), "#!/bin/sh\n", { mode: 0o755 });
 
 const withBackends = S.detect({ env: { PATH: fakeBin } });
 const names = withBackends.backends.map(b => b.name + ":" + (b.available ? "yes" : "no"));
 ok("bubblewrap is found on PATH", names.indexOf("bubblewrap:yes") !== -1, names.join(" "));
 ok("systemd-run is found on PATH", names.indexOf("systemd-run:yes") !== -1);
 ok("none is always available", names.indexOf("none:yes") !== -1);
+/* A backend that is installed but cannot run is not a backend: this is exactly the
+ * GitHub-runner shape, where `systemd-run` is on PATH and refuses every transient
+ * scope. The fake here answers the way that runner does. */
+const brokenBin = path.join(tmp, "broken");
+fs.mkdirSync(brokenBin);
+fs.writeFileSync(path.join(brokenBin, "bwrap"),
+  "#!/bin/sh\necho 'bwrap: No permissions to create new namespace' >&2\nexit 1\n", { mode: 0o755 });
+const broken = S.detect({ env: { PATH: brokenBin } });
+const brokenBwrap = broken.backends.filter(b => b.name === "bubblewrap")[0];
+ok("a backend that cannot run is not reported as one", brokenBwrap.available === false,
+  JSON.stringify(brokenBwrap));
+ok("…and the row says why, in the backend's own words", /No permissions/.test(brokenBwrap.why || ""),
+  brokenBwrap.why);
+ok("…and records that it was probed rather than assumed", brokenBwrap.probed === true);
+ok("probe: false gives the PATH-only answer, for a caller that wants the table",
+  S.detect({ env: { PATH: brokenBin }, probe: false }).backends
+    .filter(b => b.name === "bubblewrap")[0].available === true);
+
 const bare = S.detect({ env: { PATH: path.join(tmp, "empty") } });
 ok("an empty PATH finds no sandbox", bare.backends.filter(b => b.available && b.name !== "none").length === 0);
+
+/* The no-backend cases below are about the path a machine without a sandbox takes.
+ * They used to rely on the machine having none — and a GitHub runner ships `bwrap`
+ * AND `systemd-run`, so on CI every one of them took a different branch and failed
+ * (nine of them, 2026-12-17). `bare` is injected instead, which is what `plan()`
+ * already accepted; `run()` and `probes()` take the same option. */
+const NO_BACKEND = { detect: bare };
+
+/* What THIS machine has is still worth naming, without asserting it: the suite must
+ * not care which answer it gets. */
+const here = S.detect();
+ok("this machine's detection names its platform", typeof here.platform === "string");
+ok("its backend rows all come from the kit's own table",
+  here.backends.every(b => S.backends.some(k => k.name === b.name)),
+  here.backends.map(b => b.name).join(" "));
 ok("detection names the platform", typeof withBackends.platform === "string");
 
 /* ------------------------------------------------------------------ plan */
@@ -104,37 +140,52 @@ ok("a string argv is refused", S.plan("echo hi", pol, { detect: withBackends }).
 ok("an empty argv is refused", S.plan([], pol, { detect: withBackends }).refused === true);
 ok("and the reason says why", /never takes a shell string/.test(S.plan("echo hi", pol, { detect: withBackends }).reason));
 
-/* ------------------------------------------------------------------- run */
+/* ------------------------------------------------------------------- run
+ * Every case here is the no-backend path (`NO_BACKEND`): `echo` runs uncontained
+ * because the policy says `allowUncontained`, and the refusal is the kit's own. */
 
 const runnable = Object.assign({}, pol, { allowUncontained: true });
-const echo = S.run(["echo", "hello"], runnable);
+const echo = S.run(["echo", "hello"], runnable, NO_BACKEND);
 ok("a run on this machine works", echo.ok, echo.stderr);
 eq("stdout is captured", echo.stdout.trim(), "hello");
 eq("the exit code is reported", echo.exitCode, 0);
 eq("the backend is named, even when it is none", echo.sandbox, "none");
 ok("the run is attributed", echo.startedAt && typeof echo.durationMs === "number");
-ok("a refusal is not a run", S.run(["echo", "x"], pol).refused === true);
-const noDir = S.run(["echo", "x"], Object.assign({}, runnable, { cwd: path.join(tmp, "nowhere") }));
+ok("a refusal is not a run", S.run(["echo", "x"], pol, NO_BACKEND).refused === true);
+eq("run() honours an injected detection", echo.sandbox, "none");
+const noDir = S.run(["echo", "x"], Object.assign({}, runnable, { cwd: path.join(tmp, "nowhere") }), NO_BACKEND);
 ok("a missing working directory is named, not reported as a missing binary",
   noDir.refused === true && /does not exist/.test(noDir.reason), noDir.reason);
 
-const exit3 = S.run(["/bin/sh", "-c", "exit 3"], runnable);
+const exit3 = S.run(["/bin/sh", "-c", "exit 3"], runnable, NO_BACKEND);
 ok("a non-zero exit is a failure but not a refusal", exit3.ok === false && exit3.refused === false);
 eq("with its code", exit3.exitCode, 3);
 
-const slow = S.run(["/bin/sh", "-c", "sleep 30"], Object.assign({}, runnable, { timeout: 1 }));
+const slow = S.run(["/bin/sh", "-c", "sleep 30"], Object.assign({}, runnable, { timeout: 1 }), NO_BACKEND);
 ok("the timeout bites", slow.ok === false && slow.timedOut === true, JSON.stringify({ timedOut: slow.timedOut, dur: slow.durationMs }));
 ok("…and returns promptly", slow.durationMs < 5000, slow.durationMs + "ms");
 
-const semicolon = S.run(["echo", "a; echo b"], runnable);
+const semicolon = S.run(["echo", "a; echo b"], runnable, NO_BACKEND);
 eq("an argument containing a shell metacharacter is literal", semicolon.stdout.trim(), "a; echo b");
 
-const browserish = S.run(["echo", "x"], runnable, { spawn: () => ({ status: 0, stdout: "stub", stderr: "" }) });
+/* Whatever this machine has, a run is never left unnamed: the plan either refuses
+ * and says what is missing, or it names the backend the argv will go through. */
+const mine = S.plan(["echo", "hi"], runnable);
+ok("a run is always attributed to a backend, or refused with a reason",
+  (typeof mine.sandbox === "string" && mine.sandbox.length > 0) ||
+  (mine.refused === true && /allowUncontained/.test(mine.reason || "")),
+  JSON.stringify({ sandbox: mine.sandbox, refused: mine.refused }));
+
+const browserish = S.run(["echo", "x"], runnable,
+  { detect: bare, spawn: () => ({ status: 0, stdout: "stub", stderr: "" }) });
 eq("a caller can supply its own spawn", browserish.stdout, "stub");
 
-/* ---------------------------------------------------------------- probes */
+/* ---------------------------------------------------------------- probes
+ * On a machine with no backend, P1 must FAIL — a write outside the scope has to be
+ * refused by something, and with nothing to refuse it the probe must say so rather
+ * than pass by accident. That is a claim about `bare`, so `bare` is what runs it. */
 
-const probeRun = S.probes(runnable);
+const probeRun = S.probes(runnable, NO_BACKEND);
 eq("nine probes are reported", probeRun.rows.length, 9);
 const sum = probeRun.summary;
 eq("the summary adds up to nine", sum.pass + sum.fail + sum.inconclusive + sum.skipped, 9);
@@ -151,6 +202,8 @@ const table = S.explain({ detect: withBackends });
 ok("the explain table has a row per backend", table.split("\n").filter(l => l.startsWith("| ")).length >= 4);
 ok("it names the guarantees", /write scope/.test(table) && /attribution/.test(table));
 ok("it marks an absent backend", /absent/.test(S.explain({ detect: bare })));
+ok("…and a backend that is installed but cannot run is unusable, not absent",
+  /\(unusable\)/.test(S.explain({ detect: broken })), S.explain({ detect: broken }));
 
 /* -------------------------------------------------------------- teardown */
 

@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.0.1 — 2026-12-17
+
+**`detect()` now proves a backend runs, and the suite no longer depends on the machine
+it runs on.**
+
+`detect()` reported a backend when its binary was on `PATH`. That is not the same thing.
+`systemd-run` is installed on every GitHub runner and cannot start a transient scope
+there — *"Access denied as the requested operation requires interactive authentication"*
+— and `bwrap` is installed on hosts where user namespaces are disabled. So `run()` went
+into a wrapper that refused, and the `Test` job has been red since the kit landed
+(62 passed / 9 failed).
+
+- **`detect()` probes.** Each backend is run once, on `/bin/true`, through the same tool
+  it would wrap a command with; a row is `available` only if that answered 0. A row that
+  is installed but unusable carries `probed: true` and `why` — the backend's own first
+  line of complaint. `{ probe: false }` keeps the PATH-only answer for a caller that
+  only wants the table, and `explain()` keeps the two facts apart: `*(absent)*` for a
+  backend that is not installed, `*(unusable)*` for one that is.
+- **The no-backend cases inject the detection they mean.** Nine of them are about the
+  path a machine with no sandbox takes; they relied on the runner having none. `plan()`
+  already took `{ detect }` and `run()`/`probes()` pass options through, so they now
+  inject `bare` (an empty PATH).
+- **The CLI test no longer claims which backend this machine has** — only that one is
+  named, so a runner with `bwrap` and a laptop with none are both green.
+
+Proved: `test-node.js` 62 → **80 passed / 0 failed**, `test-cli.js` 22 passed. Two
+mutations, each red on its own assertion: point the no-backend cases at a detection that
+HAS backends (the CI condition) and **10** go red, the first four being the CI failures
+verbatim; make `detect()` stop believing the probe and 2 go red.
+
 ## 1.0.0 — 2026-12-16
 
 **The seven guarantees from Samhati's `EXEC-TIER.md`, as a zero-dependency Node kit.**
