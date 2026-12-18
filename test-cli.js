@@ -5,16 +5,32 @@
  * 1 and 3 are different facts and a caller must be able to tell them apart.
  */
 const { spawnSync } = require("child_process");
+const fs = require("fs");
+const os = require("os");
 const path = require("path");
 
 const CLI = path.join(__dirname, "cli.js");
+
+/* The host's inventory must not decide what these checks assert.
+ *
+ * Every check below expects the machine to have NO sandbox backend: exit 3 for a
+ * policy it cannot meet, `[sandbox: none]` when allow-uncontained runs it. On
+ * 2026-12-16 the CI runner had bwrap and systemd-run on PATH, so the CLI planned
+ * them, the scope refused to start, and six checks failed on a runner that was
+ * simply better equipped than the one they were written on. Detection is pointed
+ * at an empty directory; the commands themselves still get the kit's own PATH,
+ * which is what `run()` sets on the child. */
+const emptyBin = fs.mkdtempSync(path.join(os.tmpdir(), "sandbox-cli-"));
+const hermetic = Object.assign({}, process.env, { PATH: emptyBin });
 let pass = 0, fail = 0;
 function ok(name, cond, detail) {
   if (cond) { pass++; console.log("PASS  " + name); }
   else { fail++; console.log("FAIL  " + name + (detail ? "  — " + detail : "")); }
 }
-function run(args) {
-  const r = spawnSync(process.execPath, [CLI].concat(args), { encoding: "utf8", timeout: 60000 });
+function run(args, env) {
+  const r = spawnSync(process.execPath, [CLI].concat(args), {
+    encoding: "utf8", timeout: 60000, env: env || hermetic,
+  });
   return { code: r.status, out: r.stdout || "", err: r.stderr || "" };
 }
 
@@ -55,6 +71,12 @@ ok("it reports nine probes", (r.out.match(/^\s+P\d /gm) || []).length === 9, r.o
 ok("it names the backend", /backend: /.test(r.out), r.out);
 ok("it summarises", /pass · \d+ fail/.test(r.out), r.out);
 ok("P6 is skipped without the flag", /P6 skipped/.test(r.out), r.out);
+
+/* And on THIS host, whatever it has: the CLI runs it or refuses it. What it must
+ * never do is report a wrapper's refusal as the command's own exit code 1. */
+r = run(["--cwd", "/tmp", "--allow-uncontained", "--", "/bin/echo", "hi"], process.env);
+ok("on this host the CLI runs the command or refuses it — never a wrapper's exit code",
+  r.code === 0 || r.code === 3, "exit " + r.code + ": " + (r.err || "").slice(0, 120));
 
 console.log("\n  " + pass + " passed, " + fail + " failed");
 process.exit(fail ? 1 : 0);

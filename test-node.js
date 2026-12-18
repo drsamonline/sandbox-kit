@@ -106,35 +106,75 @@ ok("and the reason says why", /never takes a shell string/.test(S.plan("echo hi"
 
 /* ------------------------------------------------------------------- run */
 
+/* The host's inventory must not decide what these tests assert.
+ *
+ * Every check below reads a run that is expected to be labelled `none` — that is
+ * the kit's answer on a machine with no sandbox binary. On 2026-12-16 the CI
+ * runner had `bwrap` and `systemd-run` on PATH, so `plan()` picked them, the
+ * scope could not start ("Access denied as the requested operation requires
+ * interactive authentication"), and nine of these checks failed on a runner that
+ * was simply better equipped than the one they were written on. They are now
+ * measured against a named detection; the host's own backends get their own
+ * check at the end of this section. */
 const runnable = Object.assign({}, pol, { allowUncontained: true });
-const echo = S.run(["echo", "hello"], runnable);
+const noBackends = Object.assign({}, runnable, { allowUncontained: true });
+const onNone = { detect: bare };   // the third argument of run()/probes(): plan's opts
+const echo = S.run(["echo", "hello"], noBackends, onNone);
 ok("a run on this machine works", echo.ok, echo.stderr);
 eq("stdout is captured", echo.stdout.trim(), "hello");
 eq("the exit code is reported", echo.exitCode, 0);
 eq("the backend is named, even when it is none", echo.sandbox, "none");
 ok("the run is attributed", echo.startedAt && typeof echo.durationMs === "number");
-ok("a refusal is not a run", S.run(["echo", "x"], pol).refused === true);
-const noDir = S.run(["echo", "x"], Object.assign({}, runnable, { cwd: path.join(tmp, "nowhere") }));
+ok("a refusal is not a run", S.run(["echo", "x"], pol, onNone).refused === true);
+const noDir = S.run(["echo", "x"], Object.assign({}, noBackends, { cwd: path.join(tmp, "nowhere") }), onNone);
 ok("a missing working directory is named, not reported as a missing binary",
   noDir.refused === true && /does not exist/.test(noDir.reason), noDir.reason);
 
-const exit3 = S.run(["/bin/sh", "-c", "exit 3"], runnable);
+const exit3 = S.run(["/bin/sh", "-c", "exit 3"], noBackends, onNone);
 ok("a non-zero exit is a failure but not a refusal", exit3.ok === false && exit3.refused === false);
 eq("with its code", exit3.exitCode, 3);
 
-const slow = S.run(["/bin/sh", "-c", "sleep 30"], Object.assign({}, runnable, { timeout: 1 }));
+const slow = S.run(["/bin/sh", "-c", "sleep 30"], Object.assign({}, noBackends, { timeout: 1 }), onNone);
 ok("the timeout bites", slow.ok === false && slow.timedOut === true, JSON.stringify({ timedOut: slow.timedOut, dur: slow.durationMs }));
 ok("…and returns promptly", slow.durationMs < 5000, slow.durationMs + "ms");
 
-const semicolon = S.run(["echo", "a; echo b"], runnable);
+const semicolon = S.run(["echo", "a; echo b"], noBackends, onNone);
 eq("an argument containing a shell metacharacter is literal", semicolon.stdout.trim(), "a; echo b");
 
-const browserish = S.run(["echo", "x"], runnable, { spawn: () => ({ status: 0, stdout: "stub", stderr: "" }) });
+const browserish = S.run(["echo", "x"], noBackends, { detect: bare, spawn: () => ({ status: 0, stdout: "stub", stderr: "" }) });
 eq("a caller can supply its own spawn", browserish.stdout, "stub");
+
+/* The invariant that would have caught the 2026-12-16 failure.
+ *
+ * The CI runner had bwrap and systemd-run on PATH; `systemd-run --scope` answered
+ * "Failed to start transient scope unit: Access denied as the requested operation
+ * requires interactive authentication", and the kit reported that as exit code 1
+ * with empty stdout — the command's failure, not the wrapper's. Reproduced here
+ * with a spawn that answers exactly what systemd answered, so the check does not
+ * depend on which binaries this host happens to have. */
+const refusal = "Failed to start transient scope unit: Access denied as the requested operation requires interactive authentication.\n";
+const refusedRun = S.run(["echo", "hi"], runnable, {
+  detect: withBackends,
+  spawn: () => ({ status: 1, stdout: "", stderr: refusal }),
+});
+ok("a wrapper that will not start is a refusal, not the command's exit code",
+  refusedRun.refused === true && refusedRun.exitCode === null && refusedRun.ok === false,
+  JSON.stringify({ sandbox: refusedRun.sandbox, exitCode: refusedRun.exitCode, refused: refusedRun.refused }));
+ok("…and it names the wrapper that refused",
+  /refused to start/.test(refusedRun.reason || "") && /systemd-run/.test(refusedRun.reason || ""),
+  refusedRun.reason);
+ok("…while a command that really failed is still a failure",
+  S.run(["echo", "hi"], runnable, { detect: withBackends, spawn: () => ({ status: 1, stdout: "", stderr: "boom\n" }) }).refused === false);
+
+/* And on THIS host, whatever it has: a run works, or it says it refused. */
+const host = S.run(["/bin/echo", "hello"], runnable);
+ok("on this host a run works or says it refused — never a silent exit 1",
+  host.ok || host.refused === true,
+  JSON.stringify({ sandbox: host.sandbox, exitCode: host.exitCode, refused: host.refused }));
 
 /* ---------------------------------------------------------------- probes */
 
-const probeRun = S.probes(runnable);
+const probeRun = S.probes(noBackends, onNone);
 eq("nine probes are reported", probeRun.rows.length, 9);
 const sum = probeRun.summary;
 eq("the summary adds up to nine", sum.pass + sum.fail + sum.inconclusive + sum.skipped, 9);
