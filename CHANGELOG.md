@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased — 2026-12-19
+
+**The kit has the landing page every sibling already published, and the suite holds it.**
+
+- `docs/index.html` — one file, drawn from this README, fetching nothing: no external
+  script, no external stylesheet, no remote image. The estate page-guard reported this
+  repository MISSING landing while web-kit, game-kit, art-kit, audio-kit, export-kit,
+  widgets-kit and print-kit all publish one.
+- `test-node.js` — 7 assertions on the page, so a deletion or a CDN reference turns the
+  kit's own suite red rather than being found by the next estate sweep.
+
 ## 1.0.0 — 2026-12-16
 
 **The seven guarantees from Samhati's `EXEC-TIER.md`, as a zero-dependency Node kit.**
