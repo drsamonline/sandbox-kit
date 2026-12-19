@@ -66,6 +66,13 @@
     return null;
   }
 
+  /* Is `p` the root itself, or inside it? A prefix test with the separator, so
+   * /tmpx is not treated as inside /tmp. */
+  function under(p, root) {
+    if (typeof p !== "string" || typeof root !== "string") return false;
+    return p === root || p.indexOf(root.replace(/\/+$/, "") + "/") === 0;
+  }
+
   /* --------------------------------------------------------------- backends */
 
   var BACKENDS = [
@@ -90,9 +97,12 @@
         var writes = [p.cwd].concat(p.write);
         writes.forEach(function (w) { out.push("--bind", w, w); });
         /* A private /tmp, unless /tmp is where the work happens: a tmpfs mounted
-         * over a bind wipes it, and with cwd=/tmp that deleted the working
-         * directory the policy had just granted. */
-        if (p.cwd !== "/tmp" && writes.indexOf("/tmp") === -1) out.push("--tmpfs", "/tmp");
+         * over a bind wipes it. The first version of this guard compared for
+         * equality with "/tmp", so a cwd of /tmp/foo/bar — every test in this kit's
+         * own suite — still got the tmpfs, and bwrap answered
+         * "Can't chdir to /tmp/…/work: No such file or directory". Under /tmp is
+         * where the work happens, not only exactly /tmp. */
+        if (!under(p.cwd, "/tmp") && !writes.some(function (w) { return under(w, "/tmp"); })) out.push("--tmpfs", "/tmp");
         out.push("--chdir", p.cwd);
         out.push("--setenv", "HOME", p.cwd, "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin");
         Object.keys(p.env).forEach(function (k) { out.push("--setenv", k, String(p.env[k])); });

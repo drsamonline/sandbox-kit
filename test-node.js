@@ -127,6 +127,22 @@ ok("the caller's env is passed through", inner.join(" ").indexOf("--setenv CI 1"
 eq("the command follows the -- terminator", inner.slice(inner.indexOf("--") + 1), ["python3", "task.py"]);
 ok("a process tree cannot outlive the run", inner.indexOf("--die-with-parent") !== -1);
 
+/* The private /tmp must never land on the working directory. The first version of
+ * this guard compared for equality with "/tmp", so every cwd of /tmp/... still got
+ * the tmpfs and bwrap answered "Can't chdir to /tmp/.../work: No such file or
+ * directory" — the six failures the GitHub runner still had after the proof fix. */
+/* an explicit /tmp path, not os.tmpdir(): the point is the path, and TMPDIR is not /tmp everywhere */
+const underTmp = S.plan(["true"], S.policy({ cwd: "/tmp/sandbox-kit-fixture/work", timeout: 5 }).policy, { detect: withBackends });
+ok("a cwd under /tmp is not hidden by a private /tmp", underTmp.argv.join(" ").indexOf("--tmpfs /tmp") === -1);
+const atTmp = S.plan(["true"], S.policy({ cwd: "/tmp", timeout: 5, write: ["/tmp/scratch"] }).policy, { detect: withBackends });
+ok("a cwd of /tmp is not hidden either", atTmp.argv.join(" ").indexOf("--tmpfs /tmp") === -1);
+const elsewhere = S.plan(["true"], S.policy({ cwd: "/usr/share", timeout: 5, write: ["/usr/share"] }).policy, { detect: withBackends });
+ok("a cwd elsewhere still gets a private /tmp", elsewhere.argv.join(" ").indexOf("--tmpfs /tmp") !== -1);
+const sibling = S.plan(["true"], S.policy({ cwd: "/tmpx/work", timeout: 5, write: ["/tmpx/work"] }).policy, { detect: withBackends });
+ok("…and /tmpx is not treated as inside /tmp", sibling.argv.join(" ").indexOf("--tmpfs /tmp") !== -1);
+const writeTmp = S.plan(["true"], S.policy({ cwd: "/usr/share", timeout: 5, write: ["/usr/share", "/tmp/scratch"] }).policy, { detect: withBackends });
+ok("a write path under /tmp keeps it too", writeTmp.argv.join(" ").indexOf("--tmpfs /tmp") === -1);
+
 const networkOn = S.plan(["curl", "x"], Object.assign({}, pol, { network: true }), { detect: withBackends });
 ok("network: true does not unshare the net", networkOn.argv.join(" ").indexOf("--unshare-net") === -1);
 ok("…and mounts resolv.conf", networkOn.argv.join(" ").indexOf("--ro-bind /etc/resolv.conf") !== -1);

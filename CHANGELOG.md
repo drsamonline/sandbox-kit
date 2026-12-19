@@ -28,6 +28,10 @@ with *no* backend. The kit was reporting a capability it had found rather than o
 - `run()` surfaces `unproven` on its result, so a run that fell back to `none` says why.
 - `cli.js --detect` proves too, and prints **REFUSED** rather than `available` for a backend that
   is installed and refuses.
+- **The private `/tmp` no longer lands on the working directory.** The guard compared for equality
+  with `/tmp`, so a cwd of `/tmp/foo/bar` — every test in this kit's own suite — still got
+  `--tmpfs /tmp`, and bwrap answered `Can't chdir to /tmp/…/work: No such file or directory`.
+  The test is now "under /tmp", with the separator, so `/tmpx` is not mistaken for `/tmp`.
 - **The suite stops asserting this machine.** Three probe cases ("on a machine with no backend…")
   and the `sandbox === "none"` assertion now pass an explicit no-backend `detect`, or assert that
   the backend is *named*. They were reading the host's toolchain and calling it a contract.
