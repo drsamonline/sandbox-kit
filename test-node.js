@@ -224,5 +224,26 @@ ok("it marks an absent backend", /absent/.test(S.explain({ detect: bare })));
 /* -------------------------------------------------------------- teardown */
 
 fs.rmSync(tmp, { recursive: true, force: true });
+
+/* ---------- the landing page, which every sibling kit publishes and this one did not
+ *
+ * The 2026-12-19 estate page-guard reported this kit MISSING landing while web-kit,
+ * game-kit, art-kit, audio-kit, export-kit, widgets-kit and print-kit all publish
+ * docs/index.html. The page is asserted here for the two things a landing page gets
+ * wrong quietly: it reaches for a CDN, and it drifts away from the API it documents.
+ */
+const fsPage = require("fs");
+const pagePath = path.join(__dirname, "docs", "index.html");
+const page = fsPage.existsSync(pagePath) ? fsPage.readFileSync(pagePath, "utf8") : "";
+ok("the kit has a landing page", page.length > 2000, `${page.length} bytes`);
+ok("the page is one file: no external script", !/<script[^>]+src=/i.test(page));
+ok("no external stylesheet", !/<link[^>]+rel=["']?stylesheet/i.test(page));
+ok("nothing is fetched at runtime",
+   !/(src|href)=["']https?:\/\/[^"']*\.(js|css|woff2?|png|jpe?g|svg)/i.test(page));
+ok("it names the real entry points",
+   ["policy(", "run(", "--detect", "--probes", "C1", "C7"].every(f => page.includes(f)));
+ok("it states the licence it actually ships under", page.includes("PolyForm Noncommercial"));
+ok("and says what it refuses", page.includes("says so, and the run is refused"));
+
 console.log("\n  " + pass + " passed, " + fail + " failed");
 process.exit(fail ? 1 : 0);
