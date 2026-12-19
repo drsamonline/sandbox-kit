@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.1.0 — 2026-12-19
+
+**A backend that is installed is not a backend that works — detection now proves it.**
+
+On 2026-12-16 the GitHub runner ran this kit's suite and got **9 failures** out of 71, every one
+of them downstream of a single sentence:
+
+    Failed to start transient scope unit: Access denied as the requested operation requires
+    interactive authentication.
+
+`systemd-run` is on that runner's PATH, so `detect()` said `available: true`, `plan()` put it in
+the chain, and every `run()` after it failed — including the tests that only pass on a machine
+with *no* backend. The kit was reporting a capability it had found rather than one it had.
+
+- `prove(name)` — runs the backend's own smallest command (`bwrap --ro-bind / / -- true`,
+  `systemd-run --quiet --scope --collect -- /bin/true`) and reports `{ok, ran, exitCode, argv,
+  reason}`. A backend that runs its probe and exits non-zero is **present and refused**, which is
+  a different fact from absent, and the sentence it said is carried in `reason`.
+- A probe that cannot even be **started** (ENOENT, EACCES) proves nothing and is *not* held
+  against the backend — an unstartable stub is not evidence of a broken sandbox.
+- `detect({prove: true})` marks a present-but-refusing backend `available: false`, keeps
+  `proof_reason`, and reports `proved: true`. `detect()` with no options is unchanged: a PATH
+  probe, as documented.
+- `plan()` proves by default (`prove: false` opts out), never puts a refused backend in the chain,
+  and carries `unproven: [sentence]` — the refusal reason now names the backend and what it said.
+- `run()` surfaces `unproven` on its result, so a run that fell back to `none` says why.
+- `cli.js --detect` proves too, and prints **REFUSED** rather than `available` for a backend that
+  is installed and refuses.
+- **The suite stops asserting this machine.** Three probe cases ("on a machine with no backend…")
+  and the `sandbox === "none"` assertion now pass an explicit no-backend `detect`, or assert that
+  the backend is *named*. They were reading the host's toolchain and calling it a contract.
+
+Tests: 89 assertions, green here, and green again with a `systemd-run` that denies on PATH —
+the exact condition that produced the 9 failures. The same case without the fix: `sandbox=
+systemd-run, ok=false, "Access denied…"`.
+
 ## 1.0.0 — 2026-12-16
 
 **The seven guarantees from Samhati's `EXEC-TIER.md`, as a zero-dependency Node kit.**

@@ -33,7 +33,7 @@ r.sandbox    // "none"
 ```
 
 ```sh
-node cli.js --detect      # which backends exist here, and what each provides
+node cli.js --detect      # which backends WORK here (each one proved), and what each provides
 node cli.js --explain     # the backend × guarantee table
 node cli.js --probes      # the nine acceptance probes, with a sentence each
 node cli.js --cwd /tmp/work --timeout 30 -- python3 task.py        # exit 3: refused
@@ -59,7 +59,7 @@ binary does everything.
 ## Verified
 
 ```
-node test-node.js    71 passed, 0 failed   # policy, detect, plan, refusal, run, probes, explain
+node test-node.js    89 passed, 0 failed   # policy, detect, plan, refusal, run, probes, explain
 node test-cli.js     22 passed, 0 failed   # the exit codes, which are the contract
 ```
 
@@ -99,6 +99,10 @@ machine it is testing — the lesson that cost this project 4,096 zombies once a
   their behaviour is not. That is stated rather than glossed: the kit can be *wrong about
   bubblewrap* and its own tests would still pass. Running `--probes` on a machine that has the
   binaries is the check, and it is one command.
+- **"Available" means "proved", since 1.1.0.** `prove()` runs the backend's smallest command, so a
+  `systemd-run` that is installed and refuses every scope is reported as present-and-refused
+  rather than available. A backend whose probe cannot even be started is reported as unproven,
+  not as broken: an EACCES on the binary is not evidence about the sandbox.
 - **No host-level network allowlist.** `network: ["pypi.org"]` is refused rather than accepted,
   because no backend here can filter by host; accepting it would be a promise nobody keeps.
 - **Windows is not implemented.** AppContainer + a Job object is the design in the spec; a Node
