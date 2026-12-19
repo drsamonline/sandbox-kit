@@ -22,10 +22,19 @@ let r = run(["--detect"]);
 ok("--detect exits 0", r.code === 0, r.err);
 ok("it names the platform", /platform: \w+/.test(r.out), r.out);
 ok("it lists the backends", /bubblewrap/.test(r.out) && /none/.test(r.out));
+/* Which backends exist is the machine's business, not the contract's: the GitHub runner
+ * has bwrap and a systemd-run that refuses, a laptop may have neither. What --detect
+ * must do on ANY machine is mark every row, and always find `none`. */
+const detRows = r.out.split("\n").filter(l => /^ {2}\w/.test(l));
+ok("every backend row is marked available, absent or REFUSED",
+  detRows.length >= 2 && detRows.every(l => /available|absent|REFUSED/.test(l)), r.out);
+ok("the direct backend is always available", /^ {2}none\s+available/m.test(r.out), r.out);
 
 r = run(["--explain"]);
 ok("--explain prints the guarantee table", /\| Backend \| write scope/.test(r.out), r.out);
-ok("it marks an absent backend", /absent/.test(r.out));
+ok("the table has a row per backend",
+  r.out.split("\n").filter(l => /^\| [a-z]/.test(l)).length >= 3, r.out);
+ok("…and each row states the guarantees", /^\| bubblewrap.*\| yes \|/m.test(r.out), r.out);
 
 r = run(["--cwd", "/tmp", "--", "echo", "hi"]);
 ok("a policy this machine cannot meet exits 3", r.code === 3, String(r.code));
@@ -35,7 +44,9 @@ ok("…and nothing was executed", r.out.trim() === "", r.out);
 r = run(["--cwd", "/tmp", "--allow-uncontained", "--", "echo", "hi"]);
 ok("--allow-uncontained runs it", r.code === 0, r.err);
 ok("stdout comes through", r.out.trim() === "hi", r.out);
-ok("the backend is named on stderr", /\[sandbox: none\]/.test(r.err), r.err);
+/* "none" is this machine's answer, not the contract's: a machine with a working
+ * backend names that one. The contract is that SOMETHING is named. */
+ok("the backend is named on stderr", /\[sandbox: (none|bubblewrap|systemd-run|sandbox-exec)( \+ [a-z-]+)?\]/.test(r.err), r.err);
 
 r = run(["--cwd", "/tmp", "--allow-uncontained", "--", "/bin/sh", "-c", "exit 4"]);
 ok("a failing command exits 1, not 3", r.code === 1, String(r.code));

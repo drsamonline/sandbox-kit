@@ -66,6 +66,13 @@
     return null;
   }
 
+  /* Is `p` the root itself, or inside it? A prefix test with the separator, so
+   * /tmpx is not treated as inside /tmp. */
+  function under(p, root) {
+    if (typeof p !== "string" || typeof root !== "string") return false;
+    return p === root || p.indexOf(root.replace(/\/+$/, "") + "/") === 0;
+  }
+
   /* --------------------------------------------------------------- backends */
 
   var BACKENDS = [
@@ -73,6 +80,9 @@
       name: "bubblewrap",
       bin: "bwrap",
       platforms: ["linux"],
+      /* The smallest thing bwrap can be asked to do: mount the root read-only and
+       * run true. If this does not exit 0, nothing else this backend builds will. */
+      probe: function (path) { return [path, "--ro-bind", "/", "/", "--", "/bin/true"]; },
       /* unprivileged user namespaces: the same tool Flatpak uses */
       provides: ["write", "read", "network", "identity"],
       build: function (argv, p, path) {
@@ -87,9 +97,12 @@
         var writes = [p.cwd].concat(p.write);
         writes.forEach(function (w) { out.push("--bind", w, w); });
         /* A private /tmp, unless /tmp is where the work happens: a tmpfs mounted
-         * over a bind wipes it, and with cwd=/tmp that deleted the working
-         * directory the policy had just granted. */
-        if (p.cwd !== "/tmp" && writes.indexOf("/tmp") === -1) out.push("--tmpfs", "/tmp");
+         * over a bind wipes it. The first version of this guard compared for
+         * equality with "/tmp", so a cwd of /tmp/foo/bar — every test in this kit's
+         * own suite — still got the tmpfs, and bwrap answered
+         * "Can't chdir to /tmp/…/work: No such file or directory". Under /tmp is
+         * where the work happens, not only exactly /tmp. */
+        if (!under(p.cwd, "/tmp") && !writes.some(function (w) { return under(w, "/tmp"); })) out.push("--tmpfs", "/tmp");
         out.push("--chdir", p.cwd);
         out.push("--setenv", "HOME", p.cwd, "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin");
         Object.keys(p.env).forEach(function (k) { out.push("--setenv", k, String(p.env[k])); });
@@ -101,6 +114,10 @@
       name: "systemd-run",
       bin: "systemd-run",
       platforms: ["linux"],
+      /* A transient scope around true. On a machine where scopes need interactive
+       * authentication this exits 1 with "Access denied…", which is the difference
+       * between a backend that is installed and one that works. */
+      probe: function (path) { return [path, "--quiet", "--scope", "--collect", "--", "/bin/true"]; },
       /* A scope, not a sandbox: it is what supplies C4 and C5 to a bwrap run. */
       provides: ["process", "resources"],
       wrap: true,
@@ -115,6 +132,7 @@
       name: "sandbox-exec",
       bin: "sandbox-exec",
       platforms: ["darwin"],
+      probe: function (path) { return [path, "-p", "(version 1)(allow default)", "--", "/usr/bin/true"]; },
       /* Seatbelt: a profile language for file and network rules. */
       provides: ["write", "read", "network"],
       build: function (argv, p, path) {
@@ -136,6 +154,66 @@
     }
   ];
 
+  /* ------------------------------------------------------------ proof */
+
+  /* A backend that is PRESENT is not a backend that WORKS. On 2026-12-16 this
+   * kit's own suite failed 9 assertions on the GitHub runner for exactly that
+   * reason: `systemd-run` is on PATH there and refuses every scope it is asked
+   * for ("Access denied as the requested operation requires interactive
+   * authentication"), so `run()` built a command that could not start and every
+   * test downstream of it read as a defect in the kit.
+   *
+   * prove() runs the backend's own smallest command and reports what happened.
+   * A probe that cannot even be STARTED (ENOENT, EACCES) proves nothing and is
+   * not held against the backend; one that runs and exits non-zero is. */
+  var PROVEN = {};
+
+  /**
+   * Ask a backend to do the smallest thing it can do.
+   * @returns {{name:string, ok:boolean, ran:boolean, exitCode:number|null, argv:Array, reason:string}}
+   */
+  K.prove = function (name, opts) {
+    opts = opts || {};
+    var d = BACKENDS.filter(function (b) { return b.name === name; })[0];
+    if (!d) return { name: name, ok: false, ran: false, exitCode: null, argv: [], reason: "there is no backend called " + JSON.stringify(name) };
+    if (!d.bin) return { name: d.name, ok: true, ran: false, exitCode: null, argv: [], reason: "it runs the command directly, so there is nothing to prove" };
+    var path = which(d.bin, opts.env || null);
+    if (!path) return { name: d.name, ok: false, ran: false, exitCode: null, argv: [], reason: d.name + " is not on PATH" };
+    var key = d.name + "\u0000" + path;
+    if (!opts.fresh && PROVEN[key]) return PROVEN[key];
+    var argv = d.probe(path);
+    var cp;
+    try { cp = require("child_process"); } catch (e) {
+      return { name: d.name, ok: false, ran: false, exitCode: null, argv: argv, reason: "no child_process in this runtime, so nothing can be proved" };
+    }
+    var spawn = opts.spawn || cp.spawnSync;
+    var res;
+    try {
+      res = spawn(argv[0], argv.slice(1), {
+        encoding: "utf8", timeout: 8000, killSignal: "SIGKILL", shell: false,
+        stdio: ["ignore", "pipe", "pipe"], env: { PATH: "/usr/local/bin:/usr/bin:/bin" }
+      });
+    } catch (e) {
+      return { name: d.name, ok: false, ran: false, exitCode: null, argv: argv, reason: d.name + " could not be started: " + e.message };
+    }
+    var err = (res && res.error) || null;
+    var started = !(err && /ENOENT|EACCES|EPERM|ENOTDIR/.test(err.code || ""));
+    var said = ((res && res.stderr) || (err && err.message) || "").trim().split("\n")[0];
+    var status = res && res.status != null ? res.status : null;
+    var out = {
+      name: d.name,
+      ok: started && status === 0,
+      ran: started,
+      exitCode: status,
+      argv: argv,
+      reason: !started
+        ? d.name + " could not be started, so it was not proved either way" + (said ? ": " + said : "")
+        : (status === 0 ? d.name + " ran its probe" : d.name + " is present and refused: " + (said || "exit " + status))
+    };
+    PROVEN[key] = out;
+    return out;
+  };
+
   /**
    * Which backends this machine actually has.
    * @returns {{platform:string, backends:Array}}
@@ -146,15 +224,24 @@
     var here = platform();
     var rows = BACKENDS.filter(function (b) { return b.platforms.indexOf(here) !== -1; }).map(function (b) {
       var path = b.bin ? which(b.bin, env) : null;
-      return {
+      var row = {
         name: b.name,
         available: b.bin ? !!path : true,
         path: path,
         provides: b.provides.slice(),
         wrap: !!b.wrap
       };
+      /* With prove: a backend that is on PATH AND runs its probe is available; one
+       * that runs it and is refused is not, and carries the sentence it said. */
+      if (opts.prove && row.available && b.bin) {
+        var pr = K.prove(b.name, opts);
+        row.proven = pr.ok;
+        row.proof_reason = pr.reason;
+        if (pr.ran && !pr.ok) row.available = false;
+      }
+      return row;
     });
-    return { platform: here, backends: rows };
+    return { platform: here, backends: rows, proved: !!opts.prove };
   };
 
   /* ---------------------------------------------------------------- policy */
@@ -239,7 +326,7 @@
     if (!Array.isArray(argv) || !argv.length) {
       return { refused: true, reason: "argv must be a non-empty array — this kit never takes a shell string", missing: ALL.slice() };
     }
-    var det = opts.detect || K.detect(opts);
+    var det = opts.detect || K.detect(Object.assign({}, opts, { prove: opts.prove !== false }));
     var have = {};
     det.backends.forEach(function (b) { if (b.available) b.provides.forEach(function (g) { have[g] = b.name; }); });
 
@@ -248,14 +335,20 @@
     var missing = ALL.filter(function (g) { return !have[g] && policy.allow.indexOf(g) === -1; });
     var sandbox = det.backends.filter(function (b) { return b.available && b.name !== "none"; })
       .map(function (b) { return b.name; });
+    /* Present-but-refused is a different fact from absent, and the caller is told
+     * which one it is rather than being left with a missing guarantee. */
+    var unproven = det.backends.filter(function (b) { return b.proof_reason && !b.available; })
+      .map(function (b) { return b.proof_reason; });
 
     if (missing.length && !policy.allowUncontained) {
       return {
         refused: true,
         sandbox: "none",
         missing: missing,
+        unproven: unproven,
         reason: "this machine cannot provide " + missing.join(", ") +
-          ". Pass allowUncontained: true to run anyway, and record that you did",
+          ". Pass allowUncontained: true to run anyway, and record that you did" +
+          (unproven.length ? " (" + unproven.join("; ") + ")" : ""),
         guarantees: have
       };
     }
@@ -291,6 +384,7 @@
       sandbox: name,
       argv: built,
       missing: missing,
+      unproven: unproven,
       guarantees: have,
       policy: policy
     };
@@ -313,7 +407,7 @@
     var plan = K.plan(argv, policy, opts);
     var base = {
       policy: policy, startedAt: startedAt, sandbox: plan.sandbox || "none",
-      missing: plan.missing || [], guarantees: plan.guarantees || {}
+      missing: plan.missing || [], unproven: plan.unproven || [], guarantees: plan.guarantees || {}
     };
     if (plan.refused) {
       return Object.assign(base, {
@@ -475,7 +569,7 @@
     var head = "| Backend | " + ALL.map(function (g) { return GUARANTEES["C" + (ALL.indexOf(g) + 1)].name; }).join(" | ") + " |";
     var sep = "|---|" + ALL.map(function () { return "---"; }).join("|") + "|";
     var rows = det.backends.map(function (b) {
-      return "| " + b.name + (b.available ? "" : " *(absent)*") + " | " +
+      return "| " + b.name + (b.available ? "" : (b.proof_reason ? " *(refused)*" : " *(absent)*")) + " | " +
         ALL.map(function (g) { return b.provides.indexOf(g) !== -1 ? "yes" : "—"; }).join(" | ") + " |";
     });
     rows.push("| **sandbox-kit** | " + ALL.map(function (g) { return g === "attribution" ? "yes" : "—"; }).join(" | ") + " |");

@@ -36,11 +36,13 @@ function main() {
   }
 
   if (flag("detect")) {
-    const det = Sandbox.detect();
+    /* prove, not just look: a backend that is installed and refuses every command
+     * must not be printed as "available" — that is the answer a caller acts on. */
+    const det = Sandbox.detect({ prove: true });
     console.log("platform: " + det.platform + "\n");
     console.log(table(det.backends.map(b => [
       b.name,
-      (b.available ? "available" : "absent") + (b.path ? "  " + b.path : "") +
+      (b.available ? "available" : (b.proof_reason ? "REFUSED" : "absent")) + (b.path ? "  " + b.path : "") +
       (b.provides.length ? "  provides: " + b.provides.join(", ") : "  provides: nothing")
     ])));
     return 0;

@@ -55,6 +55,41 @@ const bare = S.detect({ env: { PATH: path.join(tmp, "empty") } });
 ok("an empty PATH finds no sandbox", bare.backends.filter(b => b.available && b.name !== "none").length === 0);
 ok("detection names the platform", typeof withBackends.platform === "string");
 
+/* ---------------------------------------------------------------- proof */
+
+/* A backend that is on PATH is not a backend that works. The GitHub runner has
+ * systemd-run and refuses every scope it is asked for, which is what these cases
+ * pin — with a stub, so the answer is the same on every machine. */
+const DENIED = "Failed to start transient scope unit: Access denied as the requested operation requires interactive authentication.\n";
+const denied = S.prove("systemd-run", { env: { PATH: fakeBin }, fresh: true,
+  spawn: () => ({ status: 1, stdout: "", stderr: DENIED }) });
+ok("a backend that is present and refuses is not proved", denied.ok === false && denied.ran === true, JSON.stringify(denied));
+ok("…and the sentence it said is carried", /Access denied/.test(denied.reason), denied.reason);
+ok("…and it says present-and-refused, not absent", /present and refused/.test(denied.reason), denied.reason);
+
+const proved = S.prove("systemd-run", { env: { PATH: fakeBin }, fresh: true,
+  spawn: () => ({ status: 0, stdout: "", stderr: "" }) });
+ok("a backend that runs its probe is proved", proved.ok === true && proved.ran === true);
+ok("…and the probe is the backend's own smallest command", path.basename(proved.argv[0]) === "systemd-run" && proved.argv.indexOf("--scope") !== -1);
+
+const unstartable = S.prove("systemd-run", { env: { PATH: fakeBin }, fresh: true,
+  spawn: () => ({ status: null, error: { code: "EACCES", message: "spawn EACCES" } }) });
+ok("a probe that cannot start proves nothing, and does not condemn the backend",
+  unstartable.ok === false && unstartable.ran === false, JSON.stringify(unstartable));
+const absentProve = S.prove("systemd-run", { env: { PATH: path.join(tmp, "empty") }, fresh: true });
+ok("a backend that is not installed is not proved", absentProve.ok === false && absentProve.ran === false);
+ok("the direct backend has nothing to prove", S.prove("none").ok === true);
+
+const deniedDetect = S.detect({ env: { PATH: fakeBin }, prove: true, fresh: true,
+  spawn: () => ({ status: 1, stdout: "", stderr: DENIED }) });
+const srRow = deniedDetect.backends.filter(b => b.name === "systemd-run")[0];
+ok("detect({prove:true}) marks a present-but-refusing backend unavailable", srRow.available === false);
+ok("…and keeps the reason it gave", /Access denied/.test(srRow.proof_reason), srRow.proof_reason);
+ok("…and says the detection proved rather than guessed", deniedDetect.proved === true);
+
+const pathOnly = S.detect({ env: { PATH: fakeBin } });
+ok("detect() without prove still only looks at PATH", pathOnly.backends.filter(b => b.name === "systemd-run")[0].available === true);
+
 /* ------------------------------------------------------------------ plan */
 
 const workDir = path.join(tmp, "work");
@@ -92,6 +127,22 @@ ok("the caller's env is passed through", inner.join(" ").indexOf("--setenv CI 1"
 eq("the command follows the -- terminator", inner.slice(inner.indexOf("--") + 1), ["python3", "task.py"]);
 ok("a process tree cannot outlive the run", inner.indexOf("--die-with-parent") !== -1);
 
+/* The private /tmp must never land on the working directory. The first version of
+ * this guard compared for equality with "/tmp", so every cwd of /tmp/... still got
+ * the tmpfs and bwrap answered "Can't chdir to /tmp/.../work: No such file or
+ * directory" — the six failures the GitHub runner still had after the proof fix. */
+/* an explicit /tmp path, not os.tmpdir(): the point is the path, and TMPDIR is not /tmp everywhere */
+const underTmp = S.plan(["true"], S.policy({ cwd: "/tmp/sandbox-kit-fixture/work", timeout: 5 }).policy, { detect: withBackends });
+ok("a cwd under /tmp is not hidden by a private /tmp", underTmp.argv.join(" ").indexOf("--tmpfs /tmp") === -1);
+const atTmp = S.plan(["true"], S.policy({ cwd: "/tmp", timeout: 5, write: ["/tmp/scratch"] }).policy, { detect: withBackends });
+ok("a cwd of /tmp is not hidden either", atTmp.argv.join(" ").indexOf("--tmpfs /tmp") === -1);
+const elsewhere = S.plan(["true"], S.policy({ cwd: "/usr/share", timeout: 5, write: ["/usr/share"] }).policy, { detect: withBackends });
+ok("a cwd elsewhere still gets a private /tmp", elsewhere.argv.join(" ").indexOf("--tmpfs /tmp") !== -1);
+const sibling = S.plan(["true"], S.policy({ cwd: "/tmpx/work", timeout: 5, write: ["/tmpx/work"] }).policy, { detect: withBackends });
+ok("…and /tmpx is not treated as inside /tmp", sibling.argv.join(" ").indexOf("--tmpfs /tmp") !== -1);
+const writeTmp = S.plan(["true"], S.policy({ cwd: "/usr/share", timeout: 5, write: ["/usr/share", "/tmp/scratch"] }).policy, { detect: withBackends });
+ok("a write path under /tmp keeps it too", writeTmp.argv.join(" ").indexOf("--tmpfs /tmp") === -1);
+
 const networkOn = S.plan(["curl", "x"], Object.assign({}, pol, { network: true }), { detect: withBackends });
 ok("network: true does not unshare the net", networkOn.argv.join(" ").indexOf("--unshare-net") === -1);
 ok("…and mounts resolv.conf", networkOn.argv.join(" ").indexOf("--ro-bind /etc/resolv.conf") !== -1);
@@ -99,6 +150,17 @@ ok("…and mounts resolv.conf", networkOn.argv.join(" ").indexOf("--ro-bind /etc
 const lowered = S.plan(["echo", "hi"], Object.assign({}, pol, { allow: ["process", "resources", "network", "read", "identity"] }), { detect: bare });
 eq("allow: [] lowers what a run needs to exactly the rest", lowered.missing, ["write"]);
 ok("…and the run is still refused, because write scope is what was asked for", lowered.refused === true);
+
+const deniedPlan = S.plan(["echo", "hi"], Object.assign({}, pol, { allowUncontained: true }), { detect: deniedDetect });
+ok("a refused backend is never put in the chain", deniedPlan.sandbox !== "systemd-run" && deniedPlan.sandbox.indexOf("systemd-run") === -1, deniedPlan.sandbox);
+ok("…and the plan says which one refused", (deniedPlan.unproven || []).some(u => /Access denied/.test(u)), JSON.stringify(deniedPlan.unproven));
+
+const allRefused = S.detect({ env: { PATH: fakeBin }, prove: true, fresh: true,
+  spawn: () => ({ status: 1, stdout: "", stderr: DENIED }) });
+const refusedByProof = S.plan(["echo", "hi"], pol, { detect: allRefused });
+ok("a machine whose only backends refuse is refused, not assumed to work", refusedByProof.refused === true);
+ok("…and the reason names the backend and its sentence",
+  /systemd-run is present and refused/.test(refusedByProof.reason) && /Access denied/.test(refusedByProof.reason), refusedByProof.reason);
 
 ok("a string argv is refused", S.plan("echo hi", pol, { detect: withBackends }).refused === true);
 ok("an empty argv is refused", S.plan([], pol, { detect: withBackends }).refused === true);
@@ -111,7 +173,10 @@ const echo = S.run(["echo", "hello"], runnable);
 ok("a run on this machine works", echo.ok, echo.stderr);
 eq("stdout is captured", echo.stdout.trim(), "hello");
 eq("the exit code is reported", echo.exitCode, 0);
-eq("the backend is named, even when it is none", echo.sandbox, "none");
+/* Not "none": this suite runs on machines that do have a backend (the GitHub
+ * runner has two), so the honest assertion is that the run NAMES what it used. */
+ok("the backend is named, even when it is none", typeof echo.sandbox === "string" && echo.sandbox.length > 0, echo.sandbox);
+ok("…and the name is one the plan chose", echo.sandbox === S.plan(["echo", "hello"], runnable).sandbox, echo.sandbox);
 ok("the run is attributed", echo.startedAt && typeof echo.durationMs === "number");
 ok("a refusal is not a run", S.run(["echo", "x"], pol).refused === true);
 const noDir = S.run(["echo", "x"], Object.assign({}, runnable, { cwd: path.join(tmp, "nowhere") }));
@@ -140,9 +205,13 @@ const sum = probeRun.summary;
 eq("the summary adds up to nine", sum.pass + sum.fail + sum.inconclusive + sum.skipped, 9);
 eq("the memory probe is skipped unless asked", probeRun.rows.filter(r => r.id === "P6")[0].result, "skipped");
 ok("every probe carries a sentence", probeRun.rows.every(r => r.detail && r.detail.length > 5));
-ok("on a machine with no backend, a write outside the scope fails", probeRun.rows.filter(r => r.id === "P1")[0].result === "fail");
-ok("…and the timeout still bites", probeRun.rows.filter(r => r.id === "P7")[0].result === "pass");
-ok("…and the backend is still named", probeRun.rows.filter(r => r.id === "P9")[0].result === "pass");
+/* These three are about the no-backend case, so they SAY so: with the machine's own
+ * backends they would pass or fail depending on where the suite runs. */
+const bareRun = S.probes(runnable, { detect: bare });
+ok("on a machine with no backend, a write outside the scope fails", bareRun.rows.filter(r => r.id === "P1")[0].result === "fail");
+ok("…and the timeout still bites", bareRun.rows.filter(r => r.id === "P7")[0].result === "pass");
+ok("…and the backend is still named", bareRun.rows.filter(r => r.id === "P9")[0].result === "pass");
+ok("…and it is named none", bareRun.backend === "none", bareRun.backend);
 ok("the probe result names the backend", typeof probeRun.backend === "string" && probeRun.backend.length > 0);
 
 /* --------------------------------------------------------------- explain */
